@@ -12,7 +12,7 @@ jobs:
             -w /b \
             fedora:41 \
             bash -c '
-              dnf install -y lorax-lmc-novirt pykickstart git util-linux dbus-daemon &&
+              dnf install -y lorax-lmc-novirt pykickstart git util-linux-script dbus-daemon &&
               mkdir -p /run/dbus && dbus-daemon --system --fork &&
               ksflatten -c galacticos.ks -o flat.ks &&
               (while [ ! -f /tmp/anaconda.log ]; do sleep 2; done; tail -F /tmp/anaconda.log /tmp/packaging.log) &
