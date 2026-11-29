@@ -12,7 +12,6 @@ clearpart --all --initlabel
 part / --size=6144 --fstype=ext4
 url --mirrorlist=https://fedoraproject.org
 repo --name=updates --mirrorlist=https://fedoraproject.org
-
 %packages --excludedocs --nocore
 @standard
 kernel
