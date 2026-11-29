@@ -12,9 +12,15 @@ jobs:
             -w /b \
             fedora:41 \
             bash -c '
-              dnf install -y lorax-lmc-novirt pykickstart git &&
-              ksflatten -c galacticos.ks -o flat.ks &&
-              python3 -c "import pty, sys; sys.exit(pty.spawn([\"livemedia-creator\",\"--ks\",\"flat.ks\",\"--no-virt\",\"--resultdir\",\"/b/out\",\"--project\",\"GalacticOS\",\"--make-iso\",\"--volid\",\"GalacticOS\",\"--iso-only\",\"--iso-name\",\"GalacticOS-1.0.iso\",\"--releasever\",\"41\"]) >> 8)"
+              dnf install -y livecd-tools pykickstart git &&
+              mkdir -p out &&
+              livecd-creator \
+                --verbose \
+                --config=galacticos.ks \
+                --fslabel=GalacticOS-1.0 \
+                --cache=/var/cache/live \
+                --tmpdir=/var/tmp &&
+              mv GalacticOS-1.0.iso out/GalacticOS-1.0.iso
             '
       - uses: actions/upload-artifact@v4
         with:
