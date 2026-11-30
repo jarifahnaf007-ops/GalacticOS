@@ -10,16 +10,19 @@ jobs:
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - run: |
           sed -i '/^url /d; /^repo /d' galacticos.ks
+          sed -i 's/^%packages.*/%packages --excludedocs --nocore --ignoremissing/' galacticos.ks
           sed -i '1i url --baseurl=https://fedoraproject.org\nrepo --name=updates --baseurl=https://fedoraproject.org' galacticos.ks
           docker run --rm --privileged \
             -v "${{ github.workspace }}:/b" \
             -w /b \
             fedora:41 \
             bash -c '
+              for i in $(seq 0 7); do mknod -m 660 /dev/loop$i b 7 $i || true; done &&
               dnf install -y livecd-tools pykickstart git &&
               mkdir -p out &&
               livecd-creator \
                 --verbose \
+                --releasever=41 \
                 --config=galacticos.ks \
                 --fslabel=GalacticOS-1.0 \
                 --cache=/var/cache/live \
