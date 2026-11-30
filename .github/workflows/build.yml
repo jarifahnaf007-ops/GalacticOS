@@ -1,5 +1,7 @@
 name: Build GalacticOS ISO
 on: [workflow_dispatch, push]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -7,6 +9,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - run: |
+          sed -i '/^url /d; /^repo /d' galacticos.ks
+          sed -i '1i url --baseurl=https://fedoraproject.org\nrepo --name=updates --baseurl=https://fedoraproject.org' galacticos.ks
           docker run --rm --privileged \
             -v "${{ github.workspace }}:/b" \
             -w /b \
@@ -26,3 +30,9 @@ jobs:
         with:
           name: GalacticOS-1.0-ISO
           path: out/*.iso
+      - name: Publish ISO to Repo Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-${{ github.run_number }}
+          name: GalacticOS 1.0 (Nebula)
+          files: out/*.iso
