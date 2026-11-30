@@ -9,20 +9,26 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - run: |
-          grep -viE 'fedoraproj|ect\.org|mirrorlist|--baseurl' galacticos.ks | grep -vE '^\s*(url|repo)\b' > clean.ks
-          sed -i 's/^%packages.*/%packages --excludedocs --nocore --ignoremissing/' clean.ks
-          sed -i '1i repo --name=fedora --baseurl=https://fedoraproject.org' clean.ks
+          python3 -c '
+          lines = open("galacticos.ks").read().splitlines()
+          keep = [x for x in lines if not any(k in x.lower() for k in ["fedoraproj", "ect.org", "mirrorlist", "--baseurl", "url ", "repo "])]
+          keep = ["%packages --excludedocs --nocore --ignoremissing" if x.startswith("%packages") else x for x in keep]
+          open("clean.ks", "w").write("\n".join(keep) + "\n")
+          '
           docker run --rm --privileged \
             -v "${{ github.workspace }}:/b" \
             -w /b \
-            fedora:43 \
+            fedora:41 \
             bash -c '
               for i in $(seq 0 7); do mknod -m 660 /dev/loop$i b 7 $i || true; done &&
               dnf install -y livecd-tools pykickstart git &&
+              BASEURL=$(dnf repoquery --repoid=fedora --location filesystem | head -n1 | sed 's|/Packages/.*||') &&
+              echo "FOUND_REPO=$BASEURL" &&
+              sed -i "1i repo --name=fedora --baseurl=$BASEURL" clean.ks &&
               mkdir -p out &&
               livecd-creator \
                 --verbose \
-                --releasever=43 \
+                --releasever=41 \
                 --config=clean.ks \
                 --fslabel=GalacticOS-1.0 \
                 --cache=/var/cache/live \
