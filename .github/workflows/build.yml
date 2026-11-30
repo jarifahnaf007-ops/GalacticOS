@@ -9,9 +9,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - run: |
-          sed -i '/^url /d; /^repo /d' galacticos.ks
-          sed -i 's/^%packages.*/%packages --excludedocs --nocore --ignoremissing/' galacticos.ks
-          sed -i '1i url --baseurl=https://fedoraproject.org\nrepo --name=updates --baseurl=https://fedoraproject.org' galacticos.ks
+          grep -vE '^(url|repo|--baseurl|--mirrorlist)|fedoraproject\.org' galacticos.ks > clean.ks
+          sed -i 's/^%packages.*/%packages --excludedocs --nocore --ignoremissing/' clean.ks
+          sed -i '1i url --url=https://fedoraproject.org\nrepo --name=updates --baseurl=https://fedoraproject.org' clean.ks
           docker run --rm --privileged \
             -v "${{ github.workspace }}:/b" \
             -w /b \
@@ -23,7 +23,7 @@ jobs:
               livecd-creator \
                 --verbose \
                 --releasever=41 \
-                --config=galacticos.ks \
+                --config=clean.ks \
                 --fslabel=GalacticOS-1.0 \
                 --cache=/var/cache/live \
                 --tmpdir=/var/tmp &&
