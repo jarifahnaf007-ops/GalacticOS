@@ -11,7 +11,7 @@ jobs:
       - run: |
           grep -vi 'fedoraproject\.org' galacticos.ks | grep -vE '^\s*(url|repo)\b' > clean.ks
           sed -i 's/^%packages.*/%packages --excludedocs --nocore --ignoremissing/' clean.ks
-          sed -i '1i url --url=https://fedoraproject.org' clean.ks
+          sed -i '1i repo --name=fedora --baseurl=https://fedoraproject.org' clean.ks
           docker run --rm --privileged \
             -v "${{ github.workspace }}:/b" \
             -w /b \
