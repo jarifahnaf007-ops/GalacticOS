@@ -4,5 +4,5 @@
     "ghcr.io/devcontainers/features/desktop-lite:1": {}
   },
   "forwardPorts":,
-  "postStartCommand": "sudo apt-get update && sudo apt-get install -y qemu-system-x86 && gh release download v1.0-15 --pattern '*.iso' --clobber && DISPLAY=:1 nohup qemu-system-x86_64 -m 3072 -smp 2 -cdrom GalacticOS-1.0.iso -boot d -vga std &"
+  "postAttachCommand": "sudo apt-get update && sudo apt-get install -y qemu-system-x86 && gh release download --pattern '*.iso' --clobber && (DISPLAY=:1 qemu-system-x86_64 -m 3072 -smp 2 -cdrom *.iso -boot d -vga std >/tmp/qemu.log 2>&1 &)"
 }
