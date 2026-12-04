@@ -1,4 +1,4 @@
-name: Build GalacticOS ISO
+name: Build GalacticOS 1.1 ISO
 on: [workflow_dispatch, push]
 permissions:
   contents: write
@@ -13,26 +13,137 @@ jobs:
           s = open("galacticos.ks").read().splitlines()
           bad = ("fedoraproj", "ect.org", "mirrorlist", "--baseurl", "url ", "repo ")
           k = [x for x in s if not any(w in x.lower() for w in bad)]
-          k = ["%packages --excludedocs --nocore --ignoremissing" if x.startswith("%packages") else x for x in k]
+          k = ["%packages --excludedocs --nocore --ignoremissing\nspice-vdagent\nqemu-guest-agent\nkonsole\nfastfetch\nkdeplasma-addons" if x.startswith("%packages") else x for x in k]
           open("clean.ks", "w").write("\n".join(k) + "\n")
           '
+          cat << 'EOF' >> clean.ks
+
+          %post
+          # 1. GalacticOS 1.1 Branding & Custom galacticfetch
+          sed -i 's/1\.0/1.1/g' /etc/os-release || true
+          cat << 'FETCH' > /usr/local/bin/galacticfetch
+          #!/bin/bash
+          echo -e "\e[35m        . - ~ ~ ~ ~ ~ - .\e[0m"
+          echo -e "\e[36m     . '    .-''''''-.    ' .\e[0m   \e[1;35mGalacticOS 1.1 (Nebula Pro)\e[0m"
+          echo -e "\e[35m   /      .'   ____   '.      \\\e[0m  ----------------------------"
+          echo -e "\e[36m ==(======(    /        )======)==\e[0m \e[1;36mKernel:\e[0m $(uname -r)"
+          echo -e "\e[35m   \\      '.  \\____|  .'      /\e[0m  \e[1;36mWM:\e[0m     KWin (Floating + Tiling)"
+          echo -e "\e[36m     ' .    '-......-'    . '\e[0m   \e[1;36m3D:\e[0m     4-Desktop 3D Orbit (Ctrl+F11)"
+          echo -e "\e[35m        ' - . _ _ _ . - '\e[0m        \e[1;36mRAM:\e[0m    $(free -h | awk '/Mem:/ {print $3 "/" $2}')"
+          FETCH
+          chmod +x /usr/local/bin/galacticfetch
+          echo "galacticfetch" >> /etc/skel/.bashrc
+
+          # 2. 4 Virtual Desktops + 3D Rotating Circle/Cylinder Switcher (Cube)
+          mkdir -p /etc/skel/.config
+          cat << 'KWIN' > /etc/skel/.config/kwinrc
+          [Desktops]
+          Number=4
+          Rows=1
+
+          [Plugins]
+          blurEnabled=true
+          cubeEnabled=true
+          krohnkiteEnabled=false
+
+          [Effect-cube]
+          BackgroundColor=11,13,26
+          BorderActivate=9
+          Caps=false
+          Cylinder=true
+          Opacity=85
+          Reflection=true
+          ZPosition=350
+          KWIN
+
+          # 3. Install Krohnkite Dynamic Tiling Script for KWin
+          mkdir -p /usr/share/kwin/scripts/krohnkite/contents/code
+          git clone --depth=1 https://github.com /tmp/krohnkite || true
+          cp -r /tmp/krohnkite/res/* /usr/share/kwin/scripts/krohnkite/ 2>/dev/null || true
+
+          # 4. Upgrade Galactic Studio with Tiling/Floating WM, 3D Orbit & 1-Click App Hub
+          cat << 'STUDIO' > /usr/local/bin/galactic-studio
+          #!/usr/bin/env python3
+          import tkinter as tk
+          from tkinter import ttk, messagebox
+          import subprocess, os
+
+          root = tk.Tk()
+          root.title("Galactic Studio 1.1 — Nebula Control Center")
+          root.geometry("620x440")
+          root.configure(bg="#0d1021")
+
+          style = ttk.Style()
+          style.theme_use("clam")
+          style.configure("TNotebook", background="#0d1021", borderwidth=0)
+          style.configure("TNotebook.Tab", background="#181d3a", foreground="#e0e6ff", padding=[12, 6])
+          style.map("TNotebook.Tab", background=[("selected", "#6d28d9")])
+
+          nb = ttk.Notebook(root)
+          nb.pack(fill="both", expand=True, padx=12, pady=12)
+
+          def run_cmd(cmd):
+              subprocess.Popen(cmd, shell=True)
+
+          # Tab 1: Window Manager & 3D Desktops
+          t_wm = tk.Frame(nb, bg="#12162e")
+          nb.add(t_wm, text="WM & 3D Orbit")
+          tk.Label(t_wm, text="Window Management Mode", font=("Sans", 13, "bold"), fg="#c084fc", bg="#12162e").pack(pady=(16, 6))
+          tk.Button(t_wm, text="🪟 Normal Floating WM (Classic)", width=34, bg="#2563eb", fg="white", relief="flat", pady=8,
+                    command=lambda: [run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key krohnkiteEnabled false && qdbus6 org.kde.KWin /KWin reconfigure"), messagebox.showinfo("WM Updated", "Switched to Normal Floating Window Manager!")]).pack(pady=5)
+          tk.Button(t_wm, text="🧩 Auto-Tiling WM (Dynamic Grid)", width=34, bg="#7c3aed", fg="white", relief="flat", pady=8,
+                    command=lambda: [run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key krohnkiteEnabled true && qdbus6 org.kde.KWin /KWin reconfigure"), messagebox.showinfo("WM Updated", "Switched to Dynamic Auto-Tiling WM!")]).pack(pady=5)
+
+          tk.Label(t_wm, text="3D Virtual Desktop Circle (4 Workspaces)", font=("Sans", 13, "bold"), fg="#38bdf8", bg="#12162e").pack(pady=(18, 6))
+          tk.Button(t_wm, text="🪐 Launch 3D Desktop Orbit (Ctrl+F11)", width=34, bg="#0891b2", fg="white", relief="flat", pady=8,
+                    command=lambda: run_cmd("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut Cube")).pack(pady=5)
+
+          # Tab 2: Glass & Performance
+          t_perf = tk.Frame(nb, bg="#12162e")
+          nb.add(t_perf, text="Glass & 4GB RAM")
+          tk.Label(t_perf, text="Compositor & Memory Presets", font=("Sans", 13, "bold"), fg="#c084fc", bg="#12162e").pack(pady=(16, 8))
+          tk.Button(t_perf, text="✨ Cosmic Frosted Glass (Default)", width=34, bg="#7c3aed", fg="white", relief="flat", pady=8,
+                    command=lambda: run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled true && qdbus6 org.kde.KWin /KWin reconfigure")).pack(pady=5)
+          tk.Button(t_perf, text="⚡ Max FPS / Zero-Blur Mode (4GB Boost)", width=34, bg="#059669", fg="white", relief="flat", pady=8,
+                    command=lambda: run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled false && qdbus6 org.kde.KWin /KWin reconfigure")).pack(pady=5)
+
+          # Tab 3: 1-Click App & Gaming Hub
+          t_apps = tk.Frame(nb, bg="#12162e")
+          nb.add(t_apps, text="App & Gaming Hub")
+          tk.Label(t_apps, text="One-Click Flatpak & Gaming Installer", font=("Sans", 13, "bold"), fg="#38bdf8", bg="#12162e").pack(pady=(12, 8))
+          apps = [
+              ("🌐 Brave Browser", "com.brave.Browser"),
+              ("💬 Discord", "com.discordapp.Discord"),
+              ("🎮 Steam Gaming", "com.valvesoftware.Steam"),
+              ("🎥 OBS Studio", "com.obsproject.Studio"),
+              ("🎬 VLC Media Player", "org.videolan.VLC"),
+              ("💻 VS Code", "com.visualstudio.code"),
+          ]
+          for label, pkg in apps:
+              tk.Button(t_apps, text=f"Install {label}", width=34, bg="#1e293b", fg="#f8fafc", relief="flat", pady=5,
+                        command=lambda p=pkg, l=label: run_cmd(f"konsole -e bash -c 'flatpak install -y flathub {p}; echo Done! Press Enter...; read'")).pack(pady=3)
+
+          root.mainloop()
+          STUDIO
+          chmod +x /usr/local/bin/galactic-studio
+          %end
+          EOF
           docker run --rm --privileged -v "$PWD:/b" -w /b fedora:41 bash -c '
             for i in 0 1 2 3 4 5 6 7; do mknod -m 660 /dev/loop$i b 7 $i || true; done
             dnf install -y livecd-tools pykickstart git
             U=$(dnf repoquery --repoid=fedora --location filesystem | head -n1 | sed "s|/Packages/.*||")
-            echo "REPO=$U"
             sed -i "1i repo --name=fedora --baseurl=$U" clean.ks
             mkdir -p out
-            livecd-creator --verbose --releasever=41 --config=clean.ks --fslabel=GalacticOS-1.0 --cache=/var/cache/live --tmpdir=/var/tmp
-            mv GalacticOS-1.0.iso out/GalacticOS-1.0.iso
+            livecd-creator --verbose --releasever=41 --config=clean.ks --fslabel=GalacticOS-1.1 --cache=/var/cache/live --tmpdir=/var/tmp
+            mv GalacticOS-1.1.iso out/GalacticOS-1.1.iso
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: GalacticOS-1.0-ISO
+          name: GalacticOS-1.1-ISO
           path: out/*.iso
       - name: Publish ISO to Repo Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0-${{ github.run_number }}
-          name: GalacticOS 1.0 (Nebula)
+          tag_name: v1.1-${{ github.run_number }}
+          name: GalacticOS 1.1 (Nebula Pro)
           files: out/*.iso
