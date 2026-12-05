@@ -1,39 +1,166 @@
-name: Build GalacticOS 1.2 ISO
-on: [workflow_dispatch, push]
+name: Build GalacticOS 1.4 ISO
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-      - run: |
-          python3 -c '
-          s = open("galacticos.ks").read().splitlines()
-          bad = ("fedoraproj", "ect.org", "mirrorlist", "--baseurl", "url ", "repo ")
-          k = [x for x in s if not any(w in x.lower() for w in bad)]
-          pkgs = "%packages --excludedocs --nocore --ignoremissing\nspice-vdagent\nqemu-guest-agent\nkonsole\nfastfetch\nkdeplasma-addons\npython3-pillow\ngrub2-tools-extra"
-          k = [pkgs if x.startswith("%packages") else x for x in k]
-          open("clean.ks", "w").write("\n".join(k) + "\n")
-          '
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Free disk space on runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Prepare Kickstart & Build GalacticOS 1.4 ISO
+        run: |
+          set -euo pipefail
+          python3 - << 'PYKS'
+          lines = open("galacticos.ks", encoding="utf-8").read().splitlines()
+          cleaned = []
+          skip_cont = False
+          for line in lines:
+              stripped = line.strip()
+              if skip_cont:
+                  if not line.endswith("\"):
+                      skip_cont = False
+                  continue
+              if stripped.startswith(("url ", "url	", "repo ", "repo	", "selinux ", "firewall ")) or "fedoraproject.org" in stripped or "fedoraproj" in stripped:
+                  if line.endswith("\"):
+                      skip_cont = True
+                  continue
+              if stripped.startswith("%packages"):
+                  cleaned.append("%packages --excludedocs --nocore")
+                  cleaned.extend([
+                      "dracut-live",
+                      "livesys-scripts",
+                      "spice-vdagent",
+                      "qemu-guest-agent",
+                      "konsole",
+                      "fastfetch",
+                      "kdeplasma-addons",
+                      "flatpak",
+                      "plasma-discover-flatpak",
+                      "grub2-tools-extra",
+                      "firewalld",
+                      "selinux-policy-targeted",
+                      "cmake",
+                      "extra-cmake-modules",
+                      "gcc-c++",
+                      "kwin-devel",
+                      "qt6-qtbase-devel",
+                      "kf6-kconfig-devel",
+                      "kf6-kcoreaddons-devel",
+                      "kf6-ki18n-devel",
+                      "kf6-kcmutils-devel",
+                      "kf6-kglobalaccel-devel",
+                      "libepoxy-devel",
+                      "nodejs-npm",
+                      "git",
+                  ])
+                  continue
+              cleaned.append(line)
+
+          header = [
+              "selinux --enforcing",
+              "firewall --enabled --service=mdns",
+          ]
+          open("clean.ks", "w", encoding="utf-8").write("
+".join(header + cleaned) + "
+")
+          PYKS
+
           cat << 'EOF' >> clean.ks
 
-          %post
-          sed -i 's/1\.[01]/1.2/g' /etc/os-release || true
+          %post --erroronfail
+          set -euo pipefail
+
+          # 1. GalacticOS 1.4 Branding & Interactive-Only galacticfetch
+          sed -i 's/1\.[0-3]/1.4/g' /etc/os-release || true
           cat << 'FETCH' > /usr/local/bin/galacticfetch
           #!/bin/bash
           echo -e "\e[35m        . - ~ ~ ~ ~ ~ - .\e[0m"
-          echo -e "\e[36m     . '    .-''''''-.    ' .\e[0m   \e[1;35mGalacticOS 1.2 (Nebula Pro)\e[0m"
-          echo -e "\e[35m   /      .'   ____   '.      \\\e[0m  ----------------------------"
+          echo -e "\e[36m     . '    .-''''''-.    ' .\e[0m   \e[1;35mGalacticOS 1.4 (Nebula Pro)\e[0m"
+          echo -e "\e[35m   /      .'   ____   '.      \\e[0m  ----------------------------"
           echo -e "\e[36m ==(======(    /        )======)==\e[0m \e[1;36mKernel:\e[0m $(uname -r)"
-          echo -e "\e[35m   \\      '.  \\____|  .'      /\e[0m  \e[1;36mWM:\e[0m     KWin (Floating + Hyprland Tile)"
-          echo -e "\e[36m     ' .    '-......-'    . '\e[0m   \e[1;36m3D:\e[0m     4-Desktop 3D Orbit (Ctrl+F11)"
+          echo -e "\e[35m   \      '.  \____|  .'      /\e[0m  \e[1;36mWM:\e[0m     KWin (Floating + Hyprland Tile)"
+          echo -e "\e[36m     ' .    '-......-'    . '\e[0m   \e[1;36m3D:\e[0m     4-Desktop 3D Cylinder (Ctrl+F11)"
           echo -e "\e[35m        ' - . _ _ _ . - '\e[0m        \e[1;36mRAM:\e[0m    $(free -h | awk '/Mem:/ {print $3 "/" $2}')"
           FETCH
           chmod +x /usr/local/bin/galacticfetch
-          echo "galacticfetch" >> /etc/skel/.bashrc
+          echo '[[ $- == *i* ]] && galacticfetch' >> /etc/skel/.bashrc
 
+          # 2. Pre-register Flathub & Enable Security Services
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          systemctl enable firewalld
+
+          # 3. Build Pinned Krohnkite Dynamic Tiling Script via npm ci + kpackagetool6
+          git clone https://github.com/anametologin/krohnkite.git /tmp/krohnkite
+          cd /tmp/krohnkite
+          git checkout 683f8f1c738f1c8f92e18696e35c1e0c4f8f9b33 || git checkout main
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build || make package
+          PKG_FILE=$(find . -maxdepth 2 -name "*.kwinscript" | head -n 1)
+          if [ -n "$PKG_FILE" ]; then
+            kpackagetool6 -t KWin/Script -i "$PKG_FILE" --global
+          else
+            mkdir -p /usr/share/kwin/scripts/krohnkite
+            cp -r res/* /usr/share/kwin/scripts/krohnkite/
+          fi
+          cd /
+          rm -rf /tmp/krohnkite
+
+          # 4. Build Plasma 6 3D Cylinder Desktop Effect (kwin-effects-cube) + Auto-Rebuild Hook
+          git clone https://github.com/zzag/kwin-effects-cube.git /usr/src/kwin-effects-cube
+          cd /usr/src/kwin-effects-cube
+          git checkout main
+          cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          cmake --install build
+          cd /
+
+          cat << 'REBUILD' > /usr/local/bin/galactic-cube-rebuild
+          #!/bin/bash
+          set -e
+          if [ -d /usr/src/kwin-effects-cube ]; then
+            cd /usr/src/kwin-effects-cube
+            rm -rf build
+            cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+            cmake --build build -j"$(nproc)"
+            cmake --install build
+          fi
+          REBUILD
+          chmod +x /usr/local/bin/galactic-cube-rebuild
+
+          cat << 'PATHU' > /etc/systemd/system/galactic-cube-rebuild.path
+          [Unit]
+          Description=Watch KWin binary for updates to rebuild 3D Cylinder Effect
+          [Path]
+          PathChanged=/usr/bin/kwin_wayland
+          [Install]
+          WantedBy=multi-user.target
+          PATHU
+
+          cat << 'SVCU' > /etc/systemd/system/galactic-cube-rebuild.service
+          [Unit]
+          Description=Rebuild GalacticOS 3D Cylinder Effect after KWin update
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/galactic-cube-rebuild
+          SVCU
+          systemctl enable galactic-cube-rebuild.path
+
+          # 5. Configure 4 Virtual Desktops + 3D Rotating Cylinder (Cube) in KWin
           mkdir -p /etc/skel/.config
           cat << 'KWIN' > /etc/skel/.config/kwinrc
           [Desktops]
@@ -55,40 +182,47 @@ jobs:
           ZPosition=350
           KWIN
 
-          mkdir -p /usr/share/kwin/scripts/krohnkite
-          git clone --depth=1 https://github.com/anametologin/krohnkite.git /tmp/krohnkite || true
-          cp -r /tmp/krohnkite/res/* /usr/share/kwin/scripts/krohnkite/ 2>/dev/null || true
-
+          # 6. CachyOS-Inspired Futuristic GRUB Theme + Time-of-Day Gradient Sync
           mkdir -p /boot/grub2/themes/galactic-grub
           python3 - << 'PYGRUB'
-          from PIL import Image, ImageDraw
-          import os
+          import os, struct, zlib
+
+          def write_png(path, w, h, c1, c2, accent):
+              raw = bytearray()
+              cx, cy = w // 2, int(h * 0.24)
+              for y in range(h):
+                  raw.append(0)
+                  t = y / max(1, h - 1)
+                  br = int(c1[0] * (1 - t) + c2[0] * t)
+                  bg = int(c1[1] * (1 - t) + c2[1] * t)
+                  bb = int(c1[2] * (1 - t) + c2[2] * t)
+                  dy2 = (y - cy) ** 2
+                  for x in range(w):
+                      d2 = (x - cx) ** 2 + dy2
+                      if 4356 <= d2 <= 6084:
+                          raw.extend(accent)
+                      else:
+                          raw.extend((br, bg, bb))
+              def chunk(tag, data):
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0)
+              idat = zlib.compress(bytes(raw), 6)
+              with open(path, "wb") as f:
+                  f.write(b"PNG
+
+" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
           themes = {
-              "morning": ((24, 14, 48), (190, 88, 130), "#ff9e7d"),
-              "day":     ((10, 22, 54), (18, 130, 175), "#38bdf8"),
-              "night":   ((11, 9, 28),  (88, 28, 135),  "#c084fc"),
+              "morning": ((24, 14, 48), (190, 88, 130), (255, 158, 125), "#ff9e7d"),
+              "day":     ((10, 22, 54), (18, 130, 175), (56, 189, 248),  "#38bdf8"),
+              "night":   ((11, 9, 28),  (88, 28, 135),  (192, 132, 252), "#c084fc"),
           }
 
-          for name, (c1, c2, accent) in themes.items():
-              w, h = 1920, 1080
-              img = Image.new("RGB", (w, h))
-              draw = ImageDraw.Draw(img)
-              for y in range(h):
-                  t = y / h
-                  r = int(c1[0] * (1 - t) + c2[0] * t)
-                  g = int(c1[1] * (1 - t) + c2[1] * t)
-                  b = int(c1[2] * (1 - t) + c2[2] * t)
-                  draw.line([(0, y), (w, y)], fill=(r, g, b))
-              cx, cy = w // 2, int(h * 0.24)
-              for rad in range(78, 66, -1):
-                  draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=accent, width=2)
-              img.save(f"/boot/grub2/themes/galactic-grub/bg-{name}.png")
-
-              txt = f"""title-text: ""
+          for name, (c1, c2, rgb_acc, hex_acc) in themes.items():
+              write_png(f"/boot/grub2/themes/galactic-grub/bg-{name}.png", 1280, 720, c1, c2, rgb_acc)
+              txt = f'''title-text: ""
           desktop-image: "bg-{name}.png"
           desktop-color: "#0b091c"
-          terminal-font: "Fixed Regular 14"
           + boot_menu {{
             left = 30%
             top = 38%
@@ -105,8 +239,8 @@ jobs:
             left = 0
             width = 100%
             align = "center"
-            text = "✦  G A L A C T I C   O S   1 . 2  ✦"
-            color = "{accent}"
+            text = "*  G A L A C T I C   O S   1 . 4  *"
+            color = "{hex_acc}"
           }}
           + progress_bar {{
             id = "__timeout__"
@@ -114,11 +248,11 @@ jobs:
             top = 84%
             width = 30%
             height = 6
-            fg_color = "{accent}"
+            fg_color = "{hex_acc}"
             bg_color = "#1e293b"
           }}
-          """
-              open(f"/boot/grub2/themes/galactic-grub/theme-{name}.txt", "w").write(txt)
+          '''
+              open(f"/boot/grub2/themes/galactic-grub/theme-{name}.txt", "w", encoding="utf-8").write(txt)
           os.symlink("/boot/grub2/themes/galactic-grub/theme-night.txt", "/boot/grub2/themes/galactic-grub/theme.txt")
           PYGRUB
 
@@ -132,6 +266,9 @@ jobs:
           GRUBUPD
           chmod +x /usr/local/bin/galactic-grub-sync
           echo 'GRUB_THEME="/boot/grub2/themes/galactic-grub/theme.txt"' >> /etc/default/grub
+          if [ -f /boot/grub2/grub.cfg ]; then
+            grub2-mkconfig -o /boot/grub2/grub.cfg || true
+          fi
 
           cat << 'SVC' > /etc/systemd/system/galactic-grub-sync.service
           [Unit]
@@ -142,8 +279,9 @@ jobs:
           [Install]
           WantedBy=multi-user.target
           SVC
-          systemctl enable galactic-grub-sync.service || true
+          systemctl enable galactic-grub-sync.service
 
+          # 7. Galactic Studio 1.4 Control Center
           cat << 'STUDIO' > /usr/local/bin/galactic-studio
           #!/usr/bin/env python3
           import tkinter as tk
@@ -151,7 +289,7 @@ jobs:
           import subprocess
 
           root = tk.Tk()
-          root.title("Galactic Studio 1.2 — Nebula Control Center")
+          root.title("Galactic Studio 1.4 — Nebula Control Center")
           root.geometry("620x460")
           root.configure(bg="#0d1021")
 
@@ -168,37 +306,37 @@ jobs:
               subprocess.Popen(cmd, shell=True)
 
           t_wm = tk.Frame(nb, bg="#12162e")
-          nb.add(t_wm, text="WM & 3D Orbit")
+          nb.add(t_wm, text="WM & 3D Cylinder")
           tk.Label(t_wm, text="Window Management Mode", font=("Sans", 13, "bold"), fg="#c084fc", bg="#12162e").pack(pady=(16, 6))
-          tk.Button(t_wm, text="🪟 Normal Floating WM (Classic)", width=36, bg="#2563eb", fg="white", relief="flat", pady=8,
+          tk.Button(t_wm, text="Normal Floating WM (Classic)", width=36, bg="#2563eb", fg="white", relief="flat", pady=8,
                     command=lambda: [run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key krohnkiteEnabled false && qdbus6 org.kde.KWin /KWin reconfigure"), messagebox.showinfo("WM Updated", "Switched to Normal Floating Window Manager!")]).pack(pady=5)
-          tk.Button(t_wm, text="🧩 Hyprland-Style Auto-Tiling WM", width=36, bg="#7c3aed", fg="white", relief="flat", pady=8,
+          tk.Button(t_wm, text="Hyprland-Style Auto-Tiling WM", width=36, bg="#7c3aed", fg="white", relief="flat", pady=8,
                     command=lambda: [run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key krohnkiteEnabled true && qdbus6 org.kde.KWin /KWin reconfigure"), messagebox.showinfo("WM Updated", "Switched to Dynamic Auto-Tiling WM!")]).pack(pady=5)
 
-          tk.Label(t_wm, text="3D Virtual Desktop Circle (4 Workspaces)", font=("Sans", 13, "bold"), fg="#38bdf8", bg="#12162e").pack(pady=(18, 6))
-          tk.Button(t_wm, text="🪐 Launch 3D Desktop Orbit (Ctrl+F11)", width=36, bg="#0891b2", fg="white", relief="flat", pady=8,
+          tk.Label(t_wm, text="3D Virtual Desktop Cylinder (4 Workspaces)", font=("Sans", 13, "bold"), fg="#38bdf8", bg="#12162e").pack(pady=(18, 6))
+          tk.Button(t_wm, text="Launch 3D Desktop Cylinder (Ctrl+F11)", width=36, bg="#0891b2", fg="white", relief="flat", pady=8,
                     command=lambda: run_cmd("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut Cube")).pack(pady=5)
 
           t_perf = tk.Frame(nb, bg="#12162e")
           nb.add(t_perf, text="Glass & 4GB RAM")
           tk.Label(t_perf, text="Compositor & Memory Presets", font=("Sans", 13, "bold"), fg="#c084fc", bg="#12162e").pack(pady=(14, 6))
-          tk.Button(t_perf, text="✨ Cosmic Frosted Glass (Default)", width=36, bg="#7c3aed", fg="white", relief="flat", pady=7,
+          tk.Button(t_perf, text="Cosmic Frosted Glass (Default)", width=36, bg="#7c3aed", fg="white", relief="flat", pady=7,
                     command=lambda: run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled true && qdbus6 org.kde.KWin /KWin reconfigure")).pack(pady=4)
-          tk.Button(t_perf, text="⚡ Max FPS / Zero-Blur Mode (4GB Boost)", width=36, bg="#059669", fg="white", relief="flat", pady=7,
+          tk.Button(t_perf, text="Max FPS / Zero-Blur Mode (4GB Boost)", width=36, bg="#059669", fg="white", relief="flat", pady=7,
                     command=lambda: run_cmd("kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled false && qdbus6 org.kde.KWin /KWin reconfigure")).pack(pady=4)
-          tk.Button(t_perf, text="🌌 Sync GRUB Time-of-Day Gradient Now", width=36, bg="#4f46e5", fg="white", relief="flat", pady=7,
+          tk.Button(t_perf, text="Sync GRUB Time-of-Day Gradient Now", width=36, bg="#4f46e5", fg="white", relief="flat", pady=7,
                     command=lambda: [run_cmd("pkexec /usr/local/bin/galactic-grub-sync"), messagebox.showinfo("GRUB Synced", "Bootloader gradient updated to match current time of day!")]).pack(pady=4)
 
           t_apps = tk.Frame(nb, bg="#12162e")
           nb.add(t_apps, text="App & Gaming Hub")
           tk.Label(t_apps, text="One-Click Flatpak & Gaming Installer", font=("Sans", 13, "bold"), fg="#38bdf8", bg="#12162e").pack(pady=(12, 8))
           apps = [
-              ("🌐 Brave Browser", "com.brave.Browser"),
-              ("💬 Discord", "com.discordapp.Discord"),
-              ("🎮 Steam Gaming", "com.valvesoftware.Steam"),
-              ("🎥 OBS Studio", "com.obsproject.Studio"),
-              ("🎬 VLC Media Player", "org.videolan.VLC"),
-              ("💻 VS Code", "com.visualstudio.code"),
+              ("Brave Browser", "com.brave.Browser"),
+              ("Discord", "com.discordapp.Discord"),
+              ("Steam Gaming", "com.valvesoftware.Steam"),
+              ("OBS Studio", "com.obsproject.Studio"),
+              ("VLC Media Player", "org.videolan.VLC"),
+              ("VS Code", "com.visualstudio.code"),
           ]
           for label, pkg in apps:
               tk.Button(t_apps, text=f"Install {label}", width=36, bg="#1e293b", fg="#f8fafc", relief="flat", pady=5,
@@ -209,22 +347,28 @@ jobs:
           chmod +x /usr/local/bin/galactic-studio
           %end
           EOF
-          docker run --rm --privileged -v "$PWD:/b" -w /b fedora:41 bash -c '
+
+          docker run --rm --privileged -v "$PWD:/b" -w /b fedora:44 bash -c '
+            set -euo pipefail
             for i in 0 1 2 3 4 5 6 7; do mknod -m 660 /dev/loop$i b 7 $i || true; done
             dnf install -y livecd-tools pykickstart git
             U=$(dnf repoquery --repoid=fedora --location filesystem | head -n1 | sed "s|/Packages/.*||")
-            sed -i "1i repo --name=fedora --baseurl=$U" clean.ks
+            sed -i "1i repo --name=fedora --baseurl=$U --gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64" clean.ks
             mkdir -p out
-            livecd-creator --verbose --releasever=41 --config=clean.ks --fslabel=GalacticOS-1.2 --cache=/var/cache/live --tmpdir=/var/tmp
-            mv GalacticOS-1.2.iso out/GalacticOS-1.2.iso
+            livecd-creator --verbose --releasever=44 --config=clean.ks --fslabel=GalacticOS-1.4 --cache=/var/cache/live --tmpdir=/var/tmp
+            mv GalacticOS-1.4.iso out/GalacticOS-1.4.iso
+            sha256sum out/GalacticOS-1.4.iso > out/GalacticOS-1.4.iso.sha256
           '
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload ISO and SHA256 Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: GalacticOS-1.2-ISO
-          path: out/*.iso
-      - name: Publish ISO to Repo Releases
-        uses: softprops/action-gh-release@v2
+          name: GalacticOS-1.4-ISO
+          path: out/*
+
+      - name: Publish Release on Version Tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b
         with:
-          tag_name: v1.2-${{ github.run_number }}
-          name: GalacticOS 1.2 (Nebula Pro)
-          files: out/*.iso
+          name: GalacticOS 1.4 (Nebula Pro)
+          files: out/*
