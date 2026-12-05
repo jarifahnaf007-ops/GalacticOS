@@ -1,5 +1,7 @@
 name: Build GalacticOS 1.3.1 ISO
 
+# Pipeline: build (+ in-image verification) -> smoke-test (QEMU boot) -> release (tags only).
+
 on:
   workflow_dispatch:
   push:
@@ -22,6 +24,7 @@ env:
   MAX_PACKAGES: "2000"
 
 jobs:
+  # ---------------------------------------------------------------------------
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -46,17 +49,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p host-assets/grub-theme
+
+          # 1. Fetch Flathub repo file on host (no DNS needed inside chroot)
           curl -fsSL https://dl.flathub.org/repo/flathub.flatpakrepo -o host-assets/flathub.flatpakrepo
 
-          git clone --depth=1 https://github.com/anametologin/krohnkite.git /tmp/krohnkite
+          # 2. Clone and build Krohnkite on host (full clone so git describe finds version tags and outputs krohnkite-*.kwinscript)
+          git clone https://github.com/anametologin/krohnkite.git /tmp/krohnkite
           cd /tmp/krohnkite
           export NPM_CONFIG_IGNORE_SCRIPTS=true
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           make package
-          cp krohnkite.kwinscript "$GITHUB_WORKSPACE/host-assets/krohnkite.kwinscript"
+          cp krohnkite*.kwinscript "$GITHUB_WORKSPACE/host-assets/krohnkite.kwinscript"
           cd "$GITHUB_WORKSPACE"
           rm -rf /tmp/krohnkite
 
+          # 3. Generate GRUB theme assets on host using Python Pillow
           python3 -m pip install --quiet pillow
           python3 - << 'PYGRUB'
           from PIL import Image, ImageDraw
@@ -87,39 +94,38 @@ jobs:
                   draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=accent, width=2)
               img.save(f"{outdir}/bg-{name}.png")
 
-              txt = (
-                  'title-text: ""\n'
-                  f'desktop-image: "bg-{name}.png"\n'
-                  'desktop-color: "#0b091c"\n'
-                  '+ boot_menu {\n'
-                  '  left = 30%\n'
-                  '  top = 38%\n'
-                  '  width = 40%\n'
-                  '  height = 42%\n'
-                  '  item_color = "#cbd5e1"\n'
-                  '  selected_item_color = "#ffffff"\n'
-                  '  item_height = 42\n'
-                  '  item_padding = 14\n'
-                  '  item_spacing = 8\n'
-                  '}\n'
-                  '+ label {\n'
-                  '  top = 31%\n'
-                  '  left = 0\n'
-                  '  width = 100%\n'
-                  '  align = "center"\n'
-                  f'  text = "G A L A C T I C   O S   {spaced}"\n'
-                  f'  color = "{accent}"\n'
-                  '}\n'
-                  '+ progress_bar {\n'
-                  '  id = "__timeout__"\n'
-                  '  left = 35%\n'
-                  '  top = 84%\n'
-                  '  width = 30%\n'
-                  '  height = 6\n'
-                  f'  fg_color = "{accent}"\n'
-                  '  bg_color = "#1e293b"\n'
-                  '}\n'
-              )
+              txt = f"""title-text: ""
+          desktop-image: "bg-{name}.png"
+          desktop-color: "#0b091c"
+          + boot_menu {{
+            left = 30%
+            top = 38%
+            width = 40%
+            height = 42%
+            item_color = "#cbd5e1"
+            selected_item_color = "#ffffff"
+            item_height = 42
+            item_padding = 14
+            item_spacing = 8
+          }}
+          + label {{
+            top = 31%
+            left = 0
+            width = 100%
+            align = "center"
+            text = "G A L A C T I C   O S   {spaced}"
+            color = "{accent}"
+          }}
+          + progress_bar {{
+            id = "__timeout__"
+            left = 35%
+            top = 84%
+            width = 30%
+            height = 6
+            fg_color = "{accent}"
+            bg_color = "#1e293b"
+          }}
+          """
               with open(f"{outdir}/theme-{name}.txt", "w", encoding="utf-8") as f:
                   f.write(txt)
 
@@ -131,6 +137,7 @@ jobs:
           set -euo pipefail
           mkdir -p ci
 
+          # ---- kickstart rewriter -------------------------------------------
           cat > ci/make_ks.py << 'PYKS'
           import re
           import sys
@@ -141,25 +148,64 @@ jobs:
           DROP = re.compile(r"^\s*(url|repo|selinux|firewall|rootpw)\s")
           lines = [l for l in lines if not DROP.match(l)]
 
-          ADD = [
-              "kernel", "kernel-modules", "dracut", "dracut-live",
-              "livesys-scripts", "util-linux", "coreutils", "bash",
-              "syslinux", "grub2-efi-x64", "grub2-efi-x64-cdboot",
-              "grub2-pc", "shim-x64", "efibootmgr", "sddm",
-              "plasma-desktop", "kwin", "konsole", "kdeplasma-addons",
-              "qt6-qtquick3d", "kf6-kpackage", "polkit", "flatpak",
-              "plasma-discover-flatpak", "NetworkManager", "firewalld",
-              "selinux-policy-targeted", "zram-generator-defaults",
-              "systemd-oomd-defaults", "spice-vdagent", "qemu-guest-agent",
-              "fastfetch", "python3-tkinter", "dnf5"
-          ]
+          ADD = """
+          bash
+          coreutils
+          util-linux
+          dracut
+          dracut-live
+          livesys-scripts
+          kernel
+          kernel-modules
+          syslinux
+          grub2-efi-x64
+          grub2-efi-x64-cdboot
+          grub2-pc
+          shim-x64
+          efibootmgr
+          sddm
+          plasma-desktop
+          kwin
+          konsole
+          kdeplasma-addons
+          qt6-qtquick3d
+          kf6-kpackage
+          polkit
+          flatpak
+          plasma-discover-flatpak
+          NetworkManager
+          firewalld
+          selinux-policy-targeted
+          zram-generator-defaults
+          systemd-oomd-defaults
+          spice-vdagent
+          qemu-guest-agent
+          fastfetch
+          python3-tkinter
+          dnf5
+          """.split()
 
-          EXCLUDE = [
-              "libreoffice*", "akonadi*", "kdepim*", "kmail", "kontact",
-              "korganizer", "kaddressbook", "akregator", "kmahjongg",
-              "kmines", "kpat", "kolourpaint", "kget", "krdc", "krfb",
-              "k3b", "elisa-player", "dragon", "kamoso"
-          ]
+          EXCLUDE = """
+          libreoffice*
+          akonadi*
+          kdepim*
+          kmail
+          kontact
+          korganizer
+          kaddressbook
+          akregator
+          kmahjongg
+          kmines
+          kpat
+          kolourpaint
+          kget
+          krdc
+          krfb
+          k3b
+          elisa-player
+          dragon
+          kamoso
+          """.split()
 
           out = ["selinux --enforcing", "firewall --enabled", "rootpw --lock"]
           in_pkg = False
@@ -183,9 +229,11 @@ jobs:
           open(dst, "w", encoding="utf-8").write("\n".join(out) + "\n")
           PYKS
 
+          # ---- %post section (runs inside the image, zero network needed) -----
           cat > ci/post.ks << 'POSTKS'
 
           %post --nochroot
+          set -euo pipefail
           mkdir -p "$INSTALL_ROOT/tmp/galactic-assets"
           cp -a /b/host-assets/. "$INSTALL_ROOT/tmp/galactic-assets/"
           %end
@@ -195,12 +243,14 @@ jobs:
           set -euo pipefail
           VER="@VERSION@"
 
+          # 1. Branding
           rm -f /etc/os-release
           cp /usr/lib/os-release /etc/os-release
           sed -i "s|^PRETTY_NAME=.*|PRETTY_NAME=\"GalacticOS ${VER} (Nebula Pro, Fedora Linux @RELEASEVER@ base)\"|" /etc/os-release
           grep -q '^PRETTY_NAME="GalacticOS' /etc/os-release
           echo "GalacticOS ${VER} (Nebula Pro)" > /etc/galactic-release
 
+          # 2. galacticfetch (interactive shells only)
           cat << 'FETCH' > /usr/local/bin/galacticfetch
           #!/bin/bash
           echo -e "\e[35m        . - ~ ~ ~ ~ ~ - .\e[0m"
@@ -214,8 +264,10 @@ jobs:
           chmod 755 /usr/local/bin/galacticfetch
           printf '%s\n' '[[ $- == *i* && -t 1 ]] && galacticfetch' >> /etc/skel/.bashrc
 
+          # 3. Flathub backend (from pre-fetched host file, offline-safe)
           flatpak remote-add --system --if-not-exists flathub /tmp/galactic-assets/flathub.flatpakrepo
 
+          # 4. Security + services
           sed -i 's/^SELINUX=.*/SELINUX=enforcing/; s/^SELINUXTYPE=.*/SELINUXTYPE=targeted/' /etc/selinux/config
           grep -q '^SELINUX=enforcing' /etc/selinux/config
           firewall-offline-cmd --set-default-zone=public
@@ -223,6 +275,7 @@ jobs:
           systemctl set-default graphical.target
           systemctl disable NetworkManager-wait-online.service || true
 
+          # 5. Boot/memory tuning (4 GB-friendly)
           cat << 'SYSCTL' > /etc/sysctl.d/99-galactic.conf
           vm.swappiness = 180
           vm.page-cluster = 0
@@ -230,6 +283,7 @@ jobs:
           mkdir -p /etc/systemd/system.conf.d
           printf '[Manager]\nDefaultTimeoutStopSec=15s\n' > /etc/systemd/system.conf.d/10-galactic.conf
 
+          # 6. KWin defaults: 4 desktops, blur, Cube
           mkdir -p /etc/skel/.config
           cat << 'KWIN' > /etc/skel/.config/kwinrc
           [Desktops]
@@ -251,13 +305,18 @@ jobs:
           ZPosition=350
           KWIN
 
+          # 7. Install pre-built Krohnkite KWin script
           kpackagetool6 -t KWin/Script -i /tmp/galactic-assets/krohnkite.kwinscript --global
           test -f /usr/share/kwin/scripts/krohnkite/metadata.json
 
+          # 8. Install pre-rendered GRUB theme assets
           mkdir -p /usr/share/galacticos/grub-theme
           cp -a /tmp/galactic-assets/grub-theme/. /usr/share/galacticos/grub-theme/
+
+          # Clean up staged assets
           rm -rf /tmp/galactic-assets
 
+          # 9. GRUB: grub2-mkconfig hook installs the theme and enables gfxterm
           cat << 'G09' > /etc/grub.d/09_galactic_theme
           #!/bin/sh
           set -e
@@ -322,6 +381,7 @@ jobs:
           TMR
           systemctl enable galactic-grub-sync.timer
 
+          # 10. Galactic Studio
           cat << 'STUDIO' > /usr/local/bin/galactic-studio
           #!/usr/bin/env python3
           import re
@@ -444,9 +504,9 @@ jobs:
           %end
           POSTKS
 
+          # ---- ISO verifier -----------------------------------------------------
           cat > ci/verify-iso.sh << 'VERIFY'
           #!/bin/bash
-          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
           set -euo pipefail
           ISO="$1"
           MAX_PKGS="${MAX_PACKAGES:-2000}"
@@ -476,6 +536,10 @@ jobs:
           [ -n "$(find "$R/usr" -ipath '*kwin*' -iname '*cube*' 2>/dev/null | head -n1)" ]             || err "Cube effect (kdeplasma-addons) not found in image"
           rpm --root "$R" -q qt6-qtquick3d >/dev/null 2>&1 || err "qt6-qtquick3d missing (Cube needs it)"
 
+          if ! grep -rqa 'Cylinder' "$R/usr/share/kwin/effects" "$R"/usr/lib*/qt6/plugins/kwin/effects 2>/dev/null; then
+            echo "::warning::The shipped Cube effect contains no 'Cylinder' option; [Effect-cube] Cylinder=true may be ignored."
+          fi
+
           grep -q '^SELINUX=enforcing' "$R/etc/selinux/config" || err "SELinux not enforcing"
           need etc/systemd/system/multi-user.target.wants/firewalld.service
           need etc/systemd/system/multi-user.target.wants/NetworkManager.service
@@ -486,7 +550,8 @@ jobs:
           for p in gcc gcc-c++ cmake nodejs npm kwin-devel qt6-qtbase-devel python3-pillow                    libreoffice-core akonadi-server kmail; do
             if rpm --root "$R" -q "$p" >/dev/null 2>&1; then err "forbidden package present: $p"; fi
           done
-          [ ! -e "$R/tmp/galactic-assets" ] || err "build leftovers in /tmp"
+          [ ! -e "$R/tmp/krohnkite" ] || err "build leftovers in /tmp"
+          [ ! -e "$R/tmp/galactic-assets" ] || err "staged assets leftover in /tmp"
           N=$(rpm --root "$R" -qa | wc -l)
           echo "Installed packages: $N (budget $MAX_PKGS)"
           [ "$N" -le "$MAX_PKGS" ] || err "package count $N exceeds budget $MAX_PKGS"
@@ -495,6 +560,7 @@ jobs:
           [ "$fail" -eq 0 ]
           VERIFY
 
+          # ---- container build driver -------------------------------------------
           cat > ci/build.sh << 'BUILD'
           #!/bin/bash
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -542,6 +608,7 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  # ---------------------------------------------------------------------------
   smoke-test:
     needs: build
     runs-on: ubuntu-latest
@@ -603,6 +670,7 @@ jobs:
           path: boot.log
           if-no-files-found: ignore
 
+  # ---------------------------------------------------------------------------
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, smoke-test]
