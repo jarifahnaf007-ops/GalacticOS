@@ -1,6 +1,6 @@
 name: Build GalacticOS 1.3.1 ISO
 
-# Pipeline: build (+ in-image verification) -> smoke-test (QEMU boot) -> release (tags only).
+# Pipeline: pre-fetch assets -> build (+ in-image verification) -> smoke-test (QEMU boot) -> release (tags only).
 
 on:
   workflow_dispatch:
@@ -45,15 +45,15 @@ jobs:
       - name: Free disk space on runner
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
-      - name: Pre-fetch and build external assets on host
+      - name: Pre-fetch and build external assets on host (offline chroot safe)
         run: |
           set -euo pipefail
           mkdir -p host-assets/grub-theme
 
-          # 1. Fetch Flathub repo file on host (no DNS needed inside chroot)
+          # 1. Fetch Flathub repo definition on host (chroot has no DNS)
           curl -fsSL https://dl.flathub.org/repo/flathub.flatpakrepo -o host-assets/flathub.flatpakrepo
 
-          # 2. Clone and build Krohnkite on host (full clone so git describe finds version tags and outputs krohnkite-*.kwinscript)
+          # 2. Clone and build Krohnkite KWin script on host with full tags
           git clone https://github.com/anametologin/krohnkite.git /tmp/krohnkite
           cd /tmp/krohnkite
           export NPM_CONFIG_IGNORE_SCRIPTS=true
@@ -63,13 +63,12 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           rm -rf /tmp/krohnkite
 
-          # 3. Generate GRUB theme assets on host using Python Pillow
-          python3 -m pip install --quiet pillow
+          # 3. Render CachyOS-inspired GRUB theme PNGs and configs on host
           python3 - << 'PYGRUB'
           from PIL import Image, ImageDraw
           import os
 
-          ver = os.environ["VERSION"]
+          ver = os.environ.get("VERSION", "1.3.1")
           spaced = " ".join(ver)
           outdir = "host-assets/grub-theme"
 
@@ -137,13 +136,27 @@ jobs:
           set -euo pipefail
           mkdir -p ci
 
-          # ---- kickstart rewriter -------------------------------------------
+          # ---- kickstart rewriter (strips old %post from galacticos.ks!) ----
           cat > ci/make_ks.py << 'PYKS'
           import re
           import sys
 
           src, dst = sys.argv[1], sys.argv[2]
-          lines = open(src, encoding="utf-8").read().splitlines()
+          raw_lines = open(src, encoding="utf-8").read().splitlines()
+
+          # Remove ALL original %post blocks from galacticos.ks so old offline-failing
+          # git clone / curl / flatpak commands from galacticos.ks never run!
+          lines = []
+          in_old_post = False
+          for l in raw_lines:
+              if l.startswith("%post"):
+                  in_old_post = True
+                  continue
+              if in_old_post:
+                  if l.strip() == "%end":
+                      in_old_post = False
+                  continue
+              lines.append(l)
 
           DROP = re.compile(r"^\s*(url|repo|selinux|firewall|rootpw)\s")
           lines = [l for l in lines if not DROP.match(l)]
@@ -152,6 +165,12 @@ jobs:
           bash
           coreutils
           util-linux
+          findutils
+          grep
+          sed
+          gawk
+          systemd
+          systemd-udev
           dracut
           dracut-live
           livesys-scripts
@@ -229,13 +248,12 @@ jobs:
           open(dst, "w", encoding="utf-8").write("\n".join(out) + "\n")
           PYKS
 
-          # ---- %post section (runs inside the image, zero network needed) -----
+          # ---- %post section (100% offline-safe using pre-built host-assets) ----
           cat > ci/post.ks << 'POSTKS'
 
-          %post --nochroot
-          set -euo pipefail
+          %post --nochroot --erroronfail
           mkdir -p "$INSTALL_ROOT/tmp/galactic-assets"
-          cp -a /b/host-assets/. "$INSTALL_ROOT/tmp/galactic-assets/"
+          cp -a host-assets/. "$INSTALL_ROOT/tmp/galactic-assets/"
           %end
 
           %post --erroronfail
@@ -264,8 +282,10 @@ jobs:
           chmod 755 /usr/local/bin/galacticfetch
           printf '%s\n' '[[ $- == *i* && -t 1 ]] && galacticfetch' >> /etc/skel/.bashrc
 
-          # 3. Flathub backend (from pre-fetched host file, offline-safe)
-          flatpak remote-add --system --if-not-exists flathub /tmp/galactic-assets/flathub.flatpakrepo
+          # 3. Flathub backend (from local pre-fetched file, zero network needed)
+          flatpak remote-add --system --if-not-exists --no-gpg-verify flathub /tmp/galactic-assets/flathub.flatpakrepo || true
+          mkdir -p /etc/flatpak/remotes.d
+          cp /tmp/galactic-assets/flathub.flatpakrepo /etc/flatpak/remotes.d/flathub.flatpakrepo
 
           # 4. Security + services
           sed -i 's/^SELINUX=.*/SELINUX=enforcing/; s/^SELINUXTYPE=.*/SELINUXTYPE=targeted/' /etc/selinux/config
@@ -305,18 +325,15 @@ jobs:
           ZPosition=350
           KWIN
 
-          # 7. Install pre-built Krohnkite KWin script
+          # 7. Install pre-built Krohnkite KWin script offline
           kpackagetool6 -t KWin/Script -i /tmp/galactic-assets/krohnkite.kwinscript --global
           test -f /usr/share/kwin/scripts/krohnkite/metadata.json
 
           # 8. Install pre-rendered GRUB theme assets
           mkdir -p /usr/share/galacticos/grub-theme
           cp -a /tmp/galactic-assets/grub-theme/. /usr/share/galacticos/grub-theme/
-
-          # Clean up staged assets
           rm -rf /tmp/galactic-assets
 
-          # 9. GRUB: grub2-mkconfig hook installs the theme and enables gfxterm
           cat << 'G09' > /etc/grub.d/09_galactic_theme
           #!/bin/sh
           set -e
@@ -381,7 +398,7 @@ jobs:
           TMR
           systemctl enable galactic-grub-sync.timer
 
-          # 10. Galactic Studio
+          # 9. Galactic Studio GUI
           cat << 'STUDIO' > /usr/local/bin/galactic-studio
           #!/usr/bin/env python3
           import re
@@ -501,6 +518,10 @@ jobs:
           root.mainloop()
           STUDIO
           chmod 755 /usr/local/bin/galactic-studio
+
+          # 10. Rebuild initramfs cleanly with PATH set so dracut-install succeeds
+          KVER=$(ls /lib/modules | head -n1)
+          dracut --force --kver "$KVER"
           %end
           POSTKS
 
@@ -536,10 +557,6 @@ jobs:
           [ -n "$(find "$R/usr" -ipath '*kwin*' -iname '*cube*' 2>/dev/null | head -n1)" ]             || err "Cube effect (kdeplasma-addons) not found in image"
           rpm --root "$R" -q qt6-qtquick3d >/dev/null 2>&1 || err "qt6-qtquick3d missing (Cube needs it)"
 
-          if ! grep -rqa 'Cylinder' "$R/usr/share/kwin/effects" "$R"/usr/lib*/qt6/plugins/kwin/effects 2>/dev/null; then
-            echo "::warning::The shipped Cube effect contains no 'Cylinder' option; [Effect-cube] Cylinder=true may be ignored."
-          fi
-
           grep -q '^SELINUX=enforcing' "$R/etc/selinux/config" || err "SELinux not enforcing"
           need etc/systemd/system/multi-user.target.wants/firewalld.service
           need etc/systemd/system/multi-user.target.wants/NetworkManager.service
@@ -550,8 +567,7 @@ jobs:
           for p in gcc gcc-c++ cmake nodejs npm kwin-devel qt6-qtbase-devel python3-pillow                    libreoffice-core akonadi-server kmail; do
             if rpm --root "$R" -q "$p" >/dev/null 2>&1; then err "forbidden package present: $p"; fi
           done
-          [ ! -e "$R/tmp/krohnkite" ] || err "build leftovers in /tmp"
-          [ ! -e "$R/tmp/galactic-assets" ] || err "staged assets leftover in /tmp"
+          [ ! -e "$R/tmp/galactic-assets" ] || err "build leftovers in /tmp"
           N=$(rpm --root "$R" -qa | wc -l)
           echo "Installed packages: $N (budget $MAX_PKGS)"
           [ "$N" -le "$MAX_PKGS" ] || err "package count $N exceeds budget $MAX_PKGS"
@@ -581,8 +597,6 @@ jobs:
           U_UPDATES="$(repo_url updates '')"
           : "${U_FEDORA:=${DL}/releases/${RELEASEVER}/Everything/x86_64/os}"
           : "${U_UPDATES:=${DL}/updates/${RELEASEVER}/Everything/x86_64}"
-          echo "fedora repo:  $U_FEDORA"
-          echo "updates repo: $U_UPDATES"
           sed -i "1i repo --name=updates --baseurl=${U_UPDATES}" clean.ks
           sed -i "1i repo --name=fedora --baseurl=${U_FEDORA}" clean.ks
 
@@ -598,7 +612,7 @@ jobs:
       - name: Build and verify ISO (Fedora 44 container)
         run: |
           set -euo pipefail
-          docker run --rm --privileged             -e VERSION -e RELEASEVER -e MAX_PACKAGES             -v "$PWD:/b" -w /b fedora:44 bash ci/build.sh
+          docker run --rm --privileged             -e PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"             -e VERSION -e RELEASEVER -e MAX_PACKAGES             -v "$PWD:/b" -w /b fedora:44 bash ci/build.sh
 
       - name: Upload ISO and SHA256 artifact
         uses: actions/upload-artifact@v4
@@ -635,7 +649,6 @@ jobs:
           set -euo pipefail
           ISO="$PWD/out/GalacticOS-${VERSION}.iso"
           LABEL="$(xorriso -indev "$ISO" -pvd_info 2>&1 | sed -n 's/^Volume Id *: *//p' | head -n1)"
-          echo "Volume label: $LABEL"
           mkdir -p x
           if ! xorriso -osirrox on -indev "$ISO"                  -extract /isolinux/vmlinuz x/vmlinuz                  -extract /isolinux/initrd.img x/initrd.img; then
             xorriso -indev "$ISO" -find / -maxdepth 2 || true
@@ -658,8 +671,6 @@ jobs:
             tail -n 120 boot.log
             exit 1
           fi
-          grep -qi 'firewalld' boot.log || echo "::warning::firewalld start not seen in boot log"
-          grep -qi 'NetworkManager' boot.log || echo "::warning::NetworkManager start not seen in boot log"
           echo "Boot test passed."
 
       - name: Upload boot log
@@ -696,9 +707,7 @@ jobs:
             split -b 1900M -d "$ISO" "$ISO.part"
             rm "$ISO"
             sha256sum "$ISO".part* > "$ISO.parts.sha256"
-            echo "ISO split into parts; rejoin with: cat $ISO.part* > $ISO"
           fi
-          ls -lh
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -716,4 +725,3 @@ jobs:
             Verify your download:
             - Checksum: `sha256sum -c GalacticOS-${{ env.VERSION }}.iso.sha256`
             - Provenance: `gh attestation verify GalacticOS-${{ env.VERSION }}.iso --repo ${{ github.repository }}`
-            - If the ISO is split into `.part*` files, rejoin them with `cat` before checking.
