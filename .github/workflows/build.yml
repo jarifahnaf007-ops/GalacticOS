@@ -581,10 +581,15 @@ jobs:
             dnf repoquery --repoid="$1" --location $2 2>/dev/null \
               | grep -m1 '^https://' | sed 's|/Packages/.*||'
           }
+          DL=https://dl.fedoraproject.org/pub/fedora/linux
           U_FEDORA="$(repo_url fedora filesystem)"
           U_UPDATES="$(repo_url updates '')"
-          [ -n "$U_FEDORA" ]  || { echo "::error::could not resolve https fedora repo";  exit 1; }
-          [ -n "$U_UPDATES" ] || { echo "::error::could not resolve https updates repo"; exit 1; }
+          # repoquery can pick an http-only mirror or return nothing, so fall back
+          # to the official https mirror instead of failing the build.
+          : "${U_FEDORA:=${DL}/releases/${RELEASEVER}/Everything/x86_64/os}"
+          : "${U_UPDATES:=${DL}/updates/${RELEASEVER}/Everything/x86_64}"
+          echo "fedora repo:  $U_FEDORA"
+          echo "updates repo: $U_UPDATES"
           sed -i "1i repo --name=updates --baseurl=${U_UPDATES}" clean.ks
           sed -i "1i repo --name=fedora --baseurl=${U_FEDORA}" clean.ks
 
